@@ -205,6 +205,30 @@ article-reading/
 
 ---
 
+
+## 8.5 云端文章库(1000 篇)
+
+本地 22 篇内置 + 每日少量公版,实测推荐最贴合的一篇认识率仅 80.7%(目标 93–96%),
+因此增加一层**云端文章库**:
+
+| 层 | 数量 | 存放 |
+|---|---|---|
+| 内置原创短文 | 22 | 随 App 打包 |
+| 每日公版更新 | 3–12 篇/天 | 运行时抓取,存本机 |
+| 云端文章库 | **1000 篇** | Supabase `cloud_articles`(只读) |
+
+**客户端行为**:启动/聚焦时同步清单(约 150 KB,6 小时节流)→ 按"词汇量最接近用户"
+下载 24 篇正文 → 写进本地文章仓库(与每日更新同一份)→ 推荐池随之变大;
+文章库顶部提供「云端文章库」区块,点一条即下载并打开。断网或未建表时静默降级。
+
+**内容**:Project Gutenberg 公版,220–600 词/篇,标题用书名(同书多段标「节选 N」);
+难度/词汇量/话题**用 App 自己的 domain 代码标注**(不另写公式)。
+
+**生成**:`node scripts/gen-cloud-corpus.mjs --limit 1000 --books 120`
+→ `.artifacts/cloud/corpus.json` + `docs/cloud/*.sql`(20 片 × 50 篇)。
+导入步骤见 `docs/cloud/README.md`。
+
+---
 ## 9. 主题系统(可扩展)
 
 - `ThemePalette`:19 个颜色令牌(`background / text / accent / accentSoft / gold / danger / success / border / annotate…`)

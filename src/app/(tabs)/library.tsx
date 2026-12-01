@@ -1,6 +1,6 @@
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
-import { Modal, Pressable, SectionList, StyleSheet, TextInput, View } from 'react-native';
+import { Alert, Modal, Pressable, SectionList, StyleSheet, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ArticleCard } from '@/components/article-card';
@@ -10,6 +10,9 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Radii, BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
 import { getAllArticles } from '@/data/articles';
+import { listUndownloaded, downloadCloudArticle } from '@/domain/cloud-library';
+import type { CloudMeta } from '@/storage/cloud-manifest';
+
 import { remoteArticles } from '@/data/articles/remote-registry';
 import { LEVEL_BANDS } from '@/domain/levels';
 import { difficultyOf } from '@/domain/difficulty';
@@ -39,6 +42,7 @@ const MODES: { key: ViewMode; label: string; hint: string }[] = [
 export default function LibraryScreen() {
   const insets = useSafeAreaInsets();
   const theme = useTheme();
+  const router = useRouter();
   const skin = useThemeSkin();
   const [mode, setMode] = useState<ViewMode>('topic');
   const [sortOpen, setSortOpen] = useState(false);
@@ -49,12 +53,19 @@ export default function LibraryScreen() {
   // 「最新更新」条:最近一次入库的远程文章 + 更新日期
   const [remoteList, setRemoteList] = useState<Article[]>(() => [...remoteArticles]);
   const [remoteDate, setRemoteDate] = useState('');
+  /** 云端文章库里"还没下载"的条目(清单缓存),单独一区展示 */
+  const [cloudPending, setCloudPending] = useState<CloudMeta[]>([]);
+  const [cloudBusyId, setCloudBusyId] = useState<string | null>(null);
   useFocusEffect(
     useCallback(() => {
       setAllArticles(getAllArticles());
       setRemoteList([...remoteArticles]);
       loadRemoteArticles()
         .then((shape) => setRemoteDate(shape.updatedDate))
+        .catch(() => {});
+      // 云端清单(未下载的条目);失败时保持空,不影响本地内容
+      listUndownloaded(30)
+        .then(setCloudPending)
         .catch(() => {});
     }, []),
   );
@@ -100,6 +111,26 @@ export default function LibraryScreen() {
     const keys = [...order.filter((k) => map.has(k)), ...[...map.keys()].filter((k) => !order.includes(k))];
     return keys.map((k) => ({ key: k, title: k, data: map.get(k)! }));
   }, [filtered, mode]);
+
+  /**
+   * 点云端条目:先下载正文(写进本地文章仓库,于是它变成"本地文章"),
+   * 再跳阅读页 —— 阅读页 / 生词来源 / 推荐都不需要知道"云端"这回事。
+   */
+  const openCloudArticle = (meta: CloudMeta) => {
+    if (cloudBusyId) return;
+    setCloudBusyId(meta.id);
+    void (async () => {
+      const article = await downloadCloudArticle(meta.id);
+      setCloudBusyId(null);
+      if (!article) {
+        Alert.alert('下载失败', '这篇没取下来,请检查网络后重试。');
+        return;
+      }
+      setCloudPending((prev) => prev.filter((x) => x.id !== meta.id));
+      setAllArticles(getAllArticles());
+      router.push(`/article/${article.id}`);
+    })();
+  };
 
   const currentMode = MODES.find((m) => m.key === mode) ?? MODES[0];
 
@@ -156,7 +187,52 @@ export default function LibraryScreen() {
         keyExtractor={(a) => a.id}
         stickySectionHeadersEnabled={mode !== 'flat'}
         ListHeaderComponent={
-          query.trim() ? null : <LatestStrip articles={remoteList} date={remoteDate} />
+          query.trim() ? null : (
+            <>
+              <LatestStrip articles={remoteList} date={remoteDate} />
+              {/**
+                * 云端文章库:只显示"还没下载"的条目(清单缓存,不占流量)。
+                * 点一下就下载并直接打开 —— 下载后它会进入本地文章仓库,
+                * 于是出现在下面的正常分组里,推荐也会开始用它。
+                */}
+              {cloudPending.length > 0 ? (
+                <View style={styles.cloudBlock}>
+                  <View style={styles.cloudHead}>
+                    <ThemedText type="smallBold">云端文章库</ThemedText>
+                    <ThemedText type="caption" themeColor="textSecondary">
+                      {cloudPending.length} 篇未下载 · 点开即取
+                    </ThemedText>
+                  </View>
+                  {cloudPending.slice(0, 6).map((m) => {
+                    const busy = cloudBusyId === m.id;
+                    return (
+                      <Pressable
+                        key={m.id}
+                        onPress={() => openCloudArticle(m)}
+                        style={({ pressed }) => pressed && styles.pressed}>
+                        <ThemedView
+                          type="backgroundElement"
+                          radius="card"
+                          style={[styles.cloudRow, { borderColor: theme.border }]}>
+                          <View style={styles.cloudRowMain}>
+                            <ThemedText type="small" numberOfLines={1}>
+                              {m.title}
+                            </ThemedText>
+                            <ThemedText type="caption" themeColor="textSecondary">
+                              {m.level} · 需 {m.vocab} 词 · {m.wordCount} 词
+                            </ThemedText>
+                          </View>
+                          <ThemedText type="smallBold" themeColor="accent">
+                            {busy ? '下载中…' : '下载 ›'}
+                          </ThemedText>
+                        </ThemedView>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
+            </>
+          )
         }
         ListHeaderComponentStyle={styles.stripWrap}
         renderSectionHeader={({ section }) =>
@@ -348,6 +424,24 @@ const styles = StyleSheet.create({
   sectionCount: {
     marginLeft: 'auto',
   },
+  cloudBlock: {
+    gap: Spacing.two,
+    paddingBottom: Spacing.two,
+  },
+  cloudHead: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+  },
+  cloudRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+    paddingHorizontal: Spacing.three,
+    paddingVertical: Spacing.two,
+    borderWidth: 1,
+  },
+  cloudRowMain: { flex: 1, minWidth: 0, gap: 2 },
   stripWrap: {
     paddingTop: Spacing.one,
     paddingBottom: Spacing.two,

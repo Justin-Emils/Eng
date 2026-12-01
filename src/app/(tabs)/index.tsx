@@ -17,6 +17,7 @@ import { hydrateRemoteArticles } from '@/data/articles/remote-registry';
 import { bandLabelOf, CEFR_REPRESENTATIVE_VOCAB } from '@/domain/levels';
 import { recommendFor } from '@/domain/recommend';
 import { curveForLevel } from '@/domain/knowledge';
+import { prefetchForRecommendation } from '@/domain/cloud-library';
 import { getReviewStatsSync } from '@/storage/review-stats';
 import { computeStreak } from '@/domain/stats';
 import { useCompletedArticleIds } from '@/hooks/use-completed-articles';
@@ -77,6 +78,13 @@ export default function TodayScreen() {
   } | null>(null);
   /** 最近一篇已读完时,卡片改称「重读上一篇」(否则会出现"继续阅读 · 已读 100%") */
   const [continueIsReread, setContinueIsReread] = useState(false);
+  /**
+   * 推荐池快照。
+   *
+   * `getAllArticles()` 读的是模块级数组,不是 React state —— 云端文章下载完
+   * 数组变了但组件不会重渲染。这里存一份快照,下载完/水化完再更新它。
+   */
+  const [pool, setPool] = useState<Article[]>(() => getAllArticles());
   const [userLevel, setUserLevel] = useState<UserLevel>(DEFAULT_USER_LEVEL);
   const [learned, setLearned] = useState<ReadonlySet<string>>(new Set());
   const [known, setKnown] = useState<ReadonlySet<string>>(new Set());
@@ -143,11 +151,30 @@ export default function TodayScreen() {
   useFocusEffect(
     useCallback(() => {
       let active = true;
-      load()
-        .catch(() => {})
-        .finally(() => {
-          if (active) setLoading(false);
-        });
+      void (async () => {
+        // 先把本地远程文章装进注册表,再算首页数据(否则首帧推荐少一半)
+        await hydrateRemoteArticles().catch(() => {});
+        await load().catch(() => {});
+        if (active) {
+          setLoading(false);
+          setPool(getAllArticles());
+        }
+
+        /**
+         * 云端文章库预热。
+         *
+         * 本地只有 22 内置 + 几十篇公版,实测最贴合的一篇认识率也只有 80.7%
+         * (目标 93–96%)。这里在后台按"词汇量最接近用户水平"下载若干篇云端文章,
+         * 下完再触发一次推荐重算 —— 用户无感,但推荐池大了一倍。
+         */
+        const lv = await getUserLevel().catch(() => null);
+        if (!lv || !active) return;
+        const vocab = lv.assessed ? lv.vocab : CEFR_REPRESENTATIVE_VOCAB[lv.level];
+        const got = await prefetchForRecommendation(
+          vocab ?? CEFR_REPRESENTATIVE_VOCAB[lv.level],
+        ).catch(() => 0);
+        if (got > 0 && active) setPool(getAllArticles());
+      })();
       return () => {
         active = false;
       };
@@ -177,7 +204,7 @@ export default function TodayScreen() {
   const picks = useMemo(
     () =>
       recommendFor({
-        articles: getAllArticles(),
+        articles: pool,
         userVocab,
         curve,
         learned,
@@ -185,7 +212,7 @@ export default function TodayScreen() {
         count: 2,
         excludeIds: completedIds,
       }),
-    [userVocab, curve, learned, known, completedIds],
+    [pool, userVocab, curve, learned, known, completedIds],
   );
 
   const goalPercent =

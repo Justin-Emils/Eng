@@ -1,0 +1,166 @@
+/**
+ * 云端文章库 · 同步与按需下载。
+ *
+ * 设计取舍(为什么这么做):
+ *  1. **清单先同步,正文按需下** —— 1000 篇正文约 4 MB,全量下载既费流量也没必要;
+ *     清单每篇约 150 字节,1000 篇 ≈ 150 KB,一次同步可忽略。
+ *  2. **下载后写进现有的 remote 仓库** —— `getAllArticles()` / `getArticleById()` /
+ *     推荐 `recommendFor()` 都从那份仓库读,所以云端文章一旦下载就等于"本地文章",
+ *     阅读页、生词来源、推荐全部自动生效,不需要引入第二套查找逻辑。
+ *  3. **为推荐预热**:启动后挑"词汇量最接近用户水平"的若干篇下载(默认 24),
+ *     否则推荐池还是只有 58 篇、永远命中不了 93–96% 的目标区间。
+ *  4. **全部失败静默**:没建表/断网时清单为空,App 照常用本地内容。
+ */
+
+import { hydrateRemoteArticles } from '@/data/articles/remote-registry';
+import { fetchWithTimeout } from '@/domain/net';
+import { loadRemoteArticles, saveRemoteArticles } from '@/storage/remote-articles';
+import { loadCloudManifest, saveCloudManifest, type CloudMeta } from '@/storage/cloud-manifest';
+import { SUPABASE_KEY, SUPABASE_URL } from '@/config/backend';
+import type { Article, CefrLevel, TopicTag } from '@/types';
+
+const REST = `${SUPABASE_URL}/rest/v1/cloud_articles`;
+/** 清单同步节流:6 小时(和自动更新的节奏一致) */
+const MANIFEST_TTL_MS = 6 * 60 * 60 * 1000;
+/** 推荐预热下载的篇数 */
+const PREFETCH_COUNT = 24;
+
+function headers(): Record<string, string> {
+  return {
+    apikey: SUPABASE_KEY,
+    Authorization: `Bearer ${SUPABASE_KEY}`,
+    Accept: 'application/json',
+  };
+}
+
+interface Row {
+  id: string;
+  title: string;
+  summary: string;
+  level: string;
+  vocab: number;
+  topics: string[] | null;
+  paragraphs: string[] | string;
+  credit: string | null;
+  word_count: number | null;
+  updated_at?: string;
+}
+
+function toMeta(r: Row): CloudMeta {
+  return {
+    id: r.id,
+    title: r.title,
+    level: (r.level as CefrLevel) ?? 'B2',
+    vocab: typeof r.vocab === 'number' ? r.vocab : 0,
+    topics: (Array.isArray(r.topics) ? r.topics : []) as TopicTag[],
+    wordCount: r.word_count ?? 0,
+    updatedAt: r.updated_at ?? '',
+  };
+}
+
+/** 每分钟阅读词数,用来估算分钟数(与 data/articles/build.ts 的口径接近) */
+function minutesOf(wordCount: number): number {
+  return Math.max(1, Math.round(wordCount / 130));
+}
+
+function toArticle(r: Row): Article {
+  const paragraphs = Array.isArray(r.paragraphs) ? r.paragraphs : JSON.parse(String(r.paragraphs ?? '[]'));
+  const wordCount =
+    r.word_count ?? paragraphs.reduce((sum: number, p: string) => sum + p.split(/\s+/).length, 0);
+  return {
+    id: r.id,
+    title: r.title,
+    summary: r.summary ?? '',
+    difficulty: {
+      level: (r.level as CefrLevel) ?? 'B2',
+      vocab: typeof r.vocab === 'number' ? r.vocab : 0,
+      wordCount,
+      minutes: minutesOf(wordCount),
+    },
+    topicTags: ((Array.isArray(r.topics) ? r.topics : []) as TopicTag[]).length
+      ? ((r.topics as unknown as TopicTag[]) ?? [])
+      : (['文化'] as TopicTag[]),
+    paragraphs: paragraphs as string[],
+    keyWords: [],
+    credit: r.credit ?? undefined,
+  };
+}
+
+/** 拉清单(失败返回 null,调用方据此保留旧缓存) */
+export async function fetchCloudManifest(): Promise<CloudMeta[] | null> {
+  try {
+    const url = `${REST}?select=id,title,level,vocab,topics,word_count,updated_at&order=vocab.asc&limit=3000`;
+    const res = await fetchWithTimeout(url, { headers: headers(), timeoutMs: 12_000 });
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Row[];
+    if (!Array.isArray(rows)) return null;
+    return rows.map(toMeta);
+  } catch {
+    return null;
+  }
+}
+
+/** 需要时同步清单(6 小时节流);返回最新的清单 */
+export async function syncCloudManifest(force = false): Promise<CloudMeta[]> {
+  const cached = await loadCloudManifest();
+  const fresh = Date.now() - cached.syncedAt < MANIFEST_TTL_MS;
+  if (!force && fresh && cached.items.length > 0) return cached.items;
+
+  const items = await fetchCloudManifest();
+  if (!items) return cached.items; // 失败了就用旧的
+  await saveCloudManifest(items);
+  return items;
+}
+
+/** 下载一篇正文并写入本地文章仓库;返回是否成功 */
+export async function downloadCloudArticle(id: string): Promise<Article | null> {
+  try {
+    const url = `${REST}?select=id,title,summary,level,vocab,topics,paragraphs,credit,word_count,updated_at&id=eq.${encodeURIComponent(id)}&limit=1`;
+    const res = await fetchWithTimeout(url, { headers: headers(), timeoutMs: 15_000 });
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Row[];
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    const article = toArticle(rows[0]);
+    if (!article.paragraphs.length) return null;
+    await saveRemoteArticles([article]);
+    await hydrateRemoteArticles();
+    return article;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 为推荐预热:把词汇量最接近用户水平的若干篇下载到本地。
+ * 这样推荐池从"58 篇"变成"58 + 24 篇贴合水平的",才有机会命中目标区间。
+ */
+export async function prefetchForRecommendation(userVocab: number, count = PREFETCH_COUNT): Promise<number> {
+  if (!Number.isFinite(userVocab) || userVocab <= 0) return 0;
+  const items = await syncCloudManifest();
+  if (items.length === 0) return 0;
+
+  const local = await loadRemoteArticles();
+  const have = new Set(local.articles.map((a) => a.id));
+  // 优先选"刚好在用户水平附近"的:难度太高没意义,太低没挑战
+  const candidates = items
+    .filter((m) => !have.has(m.id))
+    .map((m) => ({ m, dist: Math.abs(m.vocab - userVocab) }))
+    .sort((a, b) => a.dist - b.dist)
+    .slice(0, count)
+    .map((x) => x.m);
+
+  let ok = 0;
+  for (const meta of candidates) {
+    const article = await downloadCloudArticle(meta.id);
+    if (article) ok += 1;
+  }
+  return ok;
+}
+
+/** 云端里还没下载的条目(供文章库列表展示) */
+export async function listUndownloaded(limit = 40): Promise<CloudMeta[]> {
+  const items = await syncCloudManifest();
+  const local = await loadRemoteArticles();
+  const have = new Set(local.articles.map((a) => a.id));
+  return items.filter((m) => !have.has(m.id)).slice(0, limit);
+}
