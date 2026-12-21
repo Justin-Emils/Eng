@@ -152,3 +152,32 @@ alter table public.cloud_articles enable row level security;
 
 drop policy if exists "cloud_articles_read_all" on public.cloud_articles;
 create policy "cloud_articles_read_all" on public.cloud_articles for select using (true);
+
+-- ─────────────────────────────────────────────────────────────
+-- 头像存储(2026-12 新增):相册头像上传到这里,别的设备才能看到
+-- ─────────────────────────────────────────────────────────────
+insert into storage.buckets (id, name, public)
+values ('avatars', 'avatars', true)
+on conflict (id) do nothing;
+
+drop policy if exists "avatars_read_all" on storage.objects;
+create policy "avatars_read_all" on storage.objects
+  for select using (bucket_id = 'avatars');
+
+drop policy if exists "avatars_write_own" on storage.objects;
+create policy "avatars_write_own" on storage.objects
+  for insert with check (
+    bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+drop policy if exists "avatars_update_own" on storage.objects;
+create policy "avatars_update_own" on storage.objects
+  for update using (
+    bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+drop policy if exists "avatars_delete_own" on storage.objects;
+create policy "avatars_delete_own" on storage.objects
+  for delete using (
+    bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text
+  );

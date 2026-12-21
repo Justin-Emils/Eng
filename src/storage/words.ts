@@ -49,6 +49,38 @@ export async function saveWord(word: WordItem): Promise<void> {
 }
 
 /** 删除一个生词 */
+/**
+ * 批量删除并从墓碑做撤销支持(报告缺口:删除不可撤销)。
+ *
+ * 一次读、一次写,避免批量删除时反复序列化整份生词本;
+ * 被删的词同时进 `storage/trash`,界面可以给"撤销"。
+ */
+export async function removeWordsWithUndo(ids: string[]): Promise<WordItem[]> {
+  if (ids.length === 0) return [];
+  const set = new Set(ids);
+  const words = await getWords();
+  const removed = words.filter((w) => set.has(w.id));
+  if (removed.length === 0) return [];
+  const next = words.filter((w) => !set.has(w.id));
+  await AsyncStorage.setItem(WORDS_KEY, JSON.stringify(next));
+  const { pushTrash } = await import('@/storage/trash');
+  await pushTrash(removed);
+  return removed;
+}
+
+/** 撤销删除:把词按 id 插回(保留原有 SRS 进度) */
+export async function restoreWords(items: WordItem[]): Promise<number> {
+  if (items.length === 0) return 0;
+  const words = await getWords();
+  const existing = new Set(words.map((w) => w.id));
+  const toAdd = items.filter((w) => !existing.has(w.id));
+  if (toAdd.length === 0) return 0;
+  await AsyncStorage.setItem(WORDS_KEY, JSON.stringify([...toAdd, ...words]));
+  const { removeFromTrash } = await import('@/storage/trash');
+  await removeFromTrash(toAdd.map((w) => w.id));
+  return toAdd.length;
+}
+
 export async function removeWord(id: string): Promise<void> {
   const words = await getWords();
   const next = words.filter((w) => w.id !== id);

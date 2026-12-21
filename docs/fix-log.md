@@ -393,3 +393,28 @@ node scripts/verify-trends.mjs  → 38/38
 设备实测(小米 14 Pro):
 - 近 90 天:读完 8 篇、学 1 个词、活跃 1 天、文章 +4 vs 上期
 - 近 7 天全 0 —— 设备上确实好几天没学习,并非 bug
+
+
+---
+
+## 第八轮(1.1.25):撤销 / 难词本 / 完整 CSV / 头像云同步
+
+报告 5.3 剩余四项的收尾。
+
+| 缺口 | 做法 | 验证 |
+|---|---|---|
+| **删除不可撤销** | 新增 `storage/trash.ts`(墓碑:最多 50 条 / 7 天);`removeWordsWithUndo` 一次读写 + 写墓碑;`restoreWords` 按 id 插回并**保留 SRS 进度**;生词本底部出现「已删除 N 个词 · 撤销 · 知道了」 | `verify-undo` 21 项 |
+| **批量删除逐条重写** | 以前 `for (w of selected) await removeWord(w.id)` —— 每次重写整份生词本;现在一次 `setItem` | 同上(断言只有 1 次 setItem) |
+| **没有错题/难词本** | 生词本新增「难词」筛选:`review.lapses >= 2`(复习时选「不记得」的次数)。1 次太松,半个词表都会算难 | 真机:「难词 1」→ 只剩 artificial |
+| **导出能力弱** | 设置页 CSV 改用 `detailed: true`(词性/释义/例句/状态/来源),保留 BOM | 同上 |
+| **头像图片不同步** | 新增 `domain/avatar-sync.ts`:图片上传 Supabase Storage → 公开 URL 写 profiles;登录时下载到本地。`supabase-setup.sql` 补 avatars bucket + 4 条策略 | 代码级(云端暂停,未能真机验证) |
+
+**走查中修掉的真 bug**
+| 现象 | 根因 |
+|---|---|
+| 「难词 N」显示的数量是**今日新增**的 | 计数是一条三元链,末尾 `: today` 是兜底分支,新加的 `hard` 落进兜底。改成显式 `Record<WordFilter, number>` 映射 |
+
+**排查记录(教训)**:验证「难词」筛选时连续几次"点了没反应",一度怀疑是 MIUI 触摸或 Pressable 问题。
+实际是**验证脚本读了旧的 XML 文件**(`uiautomator dump` 后没确认文件已刷新)。
+后来在同一 y 区间扫 3 个坐标全命中、截图确认「难词 1」高亮 —— 功能一直是好的。
+以后走查必须:每次点击后先删旧 xml,再 dump。

@@ -175,7 +175,9 @@ export default function SettingsScreen() {
       return;
     }
     // 加 UTF-8 BOM,Excel/记事本打开不乱码
-    await Clipboard.setStringAsync('\uFEFF' + wordsToCsv(words));
+    // 报告缺口「导出能力弱,只有一列」:现在导出完整字段(词性/释义/状态/来源),
+      // 仍然保留 BOM,Excel 打开不乱码
+      await Clipboard.setStringAsync('\uFEFF' + wordsToCsv(words, { detailed: true }));
     setExported(true);
     setTimeout(() => setExported(false), 2000);
   };

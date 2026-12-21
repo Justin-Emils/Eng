@@ -21,6 +21,7 @@ import { DEFAULT_AVATAR, getAccount, saveAccount } from '@/storage/account';
 import { bindLocalOwner, getLocalOwnerSync } from '@/storage/local-owner';
 import { getSettings } from '@/storage/settings';
 import { saveSyncState } from '@/storage/sync-state';
+import { downloadAvatar, uploadAvatar } from '@/domain/avatar-sync';
 import { now } from '@/domain/clock';
 import { getWords } from '@/storage/words';
 
@@ -322,8 +323,22 @@ export async function pushProfile(patch: { nickname?: string; avatar?: string })
   const userId = currentUserId();
   const body: Record<string, unknown> = { id: userId };
   if (patch.nickname !== undefined) body.nickname = patch.nickname;
-  // 相册选的本地文件路径在别的手机上无效,只同步 emoji 头像
-  if (patch.avatar !== undefined && !patch.avatar.startsWith('file:')) body.avatar = patch.avatar;
+  /**
+   * 头像:报告缺口「头像图片不同步」。
+   *
+   * 以前 `file:` 开头的直接跳过 —— 于是相册头像永远是本机限定,云端的 avatars bucket
+   * 与 RLS 策略是死配置。现在先把图片上传到 Storage,再把**公开 URL** 写进 profiles;
+   * 上传失败(没建 bucket / 断网)就退回"只同步 emoji",不阻塞昵称同步。
+   */
+  if (patch.avatar !== undefined) {
+    if (patch.avatar.startsWith('file:')) {
+      const token = await ensureAccessToken();
+      const url = await uploadAvatar(token, userId, patch.avatar);
+      if (url) body.avatar = url;
+    } else {
+      body.avatar = patch.avatar;
+    }
+  }
 
   await rest('/profiles', {
     method: 'POST',
@@ -338,6 +353,8 @@ export async function pushProfile(patch: { nickname?: string; avatar?: string })
  * 只有本机还是空/默认值时才用云端资料填上(典型场景:换了新手机第一次登录)。
  */
 export async function mergeProfileFromCloud(): Promise<void> {
+  if (!currentUserId()) return;
+  const userId = currentUserId();
   const remote = await pullProfile();
   if (!remote) return;
 
@@ -345,7 +362,12 @@ export async function mergeProfileFromCloud(): Promise<void> {
   const patch: { nickname?: string; avatar?: string } = {};
   if (!local.nickname && remote.nickname) patch.nickname = remote.nickname;
   if (local.avatar === DEFAULT_AVATAR && remote.avatar && !remote.avatar.startsWith('file:')) {
-    patch.avatar = remote.avatar;
+    /**
+     * 云端头像是 Storage 的公开 URL:先下载到本地文档目录再落库,
+     * 这样渲染逻辑不变(本地文件优先),断网后也能显示。
+     */
+    const localFile = await downloadAvatar(remote.avatar, userId);
+    patch.avatar = localFile ?? remote.avatar;
   }
   if (Object.keys(patch).length > 0) await saveAccount(patch);
 }

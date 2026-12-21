@@ -14,7 +14,13 @@ import { stageOf, WORD_STAGE_LABEL } from '@/domain/srs';
 import { useTheme, useThemeSkin } from '@/hooks/use-theme';
 import { todayKey } from '@/storage/learning';
 import { recordReviewResult } from '@/storage/review-stats';
-import { countByStatus, getWords, removeWord, setWordStatus } from '@/storage/words';
+import {
+  countByStatus,
+  getWords,
+  removeWordsWithUndo,
+  restoreWords,
+  setWordStatus,
+} from '@/storage/words';
 import type { WordItem } from '@/types';
 
 /**
@@ -29,14 +35,23 @@ import type { WordItem } from '@/types';
  */
 
 /** 筛选:全部 / 待学(未巩固)/ 已巩固 / 今日新增(B3:首页计数器点进来就是这一档) */
-type WordFilter = 'all' | 'todo' | 'done' | 'today';
+type WordFilter = 'all' | 'todo' | 'done' | 'today' | 'hard';
 
 const FILTERS: { id: WordFilter; label: string }[] = [
   { id: 'all', label: '全部' },
   { id: 'todo', label: '待学' },
   { id: 'done', label: '已巩固' },
   { id: 'today', label: '今日新增' },
+  /**
+   * 难词(报告缺口:没有错题/难词本)。
+   * 判定只看 `lapses`(复习时选「不记得」的次数)—— 这是最诚实的信号,
+   * 比"生词还没掌握"精确:新词没复习过不算难,反复忘的才算。
+   */
+  { id: 'hard', label: '难词' },
 ];
+
+/** 忘记几次算「难词」(1 次太松,会有半个词表都在里面) */
+const HARD_MIN_LAPSES = 2;
 
 /** 词是哪天加进来的(用于「今日新增」筛选) */
 function addedOn(item: WordItem): string {
@@ -56,6 +71,9 @@ export default function WordsScreen() {
   );
   /** 多选模式:行点击变成"选中",底部出现批量操作栏 */
   const [selectMode, setSelectMode] = useState(false);
+  /** 刚删除的词(用于撤销)与提示条显隐 */
+  const [undoBatch, setUndoBatch] = useState<WordItem[]>([]);
+  const [undoVisible, setUndoVisible] = useState(false);
   /** 搜索框(P2 缺口:词多了以后只能按状态筛,定位不到具体的词) */
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -104,6 +122,7 @@ export default function WordsScreen() {
     if (filter === 'todo') return stageOf(w) !== 'consolidated';
     if (filter === 'done') return stageOf(w) === 'consolidated';
     if (filter === 'today') return addedOn(w) === todayKey();
+    if (filter === 'hard') return (w.review?.lapses ?? 0) >= HARD_MIN_LAPSES;
     return true;
   });
 
@@ -135,9 +154,17 @@ export default function WordsScreen() {
           style: 'destructive',
           onPress: () => {
             void (async () => {
-              for (const w of selectedItems) await removeWord(w.id);
+              /**
+               * 一次读写 + 写墓碑(报告缺口:删除不可撤销)。
+               * 以前是逐条 removeWord(每次重写整份生词本),而且是不可逆的。
+               */
+              const removed = await removeWordsWithUndo(selectedItems.map((w) => w.id));
               await refresh();
               exitSelect();
+              if (removed.length === 0) return;
+              setUndoBatch(removed);
+              setUndoVisible(true);
+              setTimeout(() => setUndoVisible(false), 8000);
             })();
           },
         },
@@ -197,14 +224,21 @@ export default function WordsScreen() {
           <View style={styles.filterRow}>
             {FILTERS.map((f) => {
               const active = filter === f.id;
-              const count =
-                f.id === 'all'
-                  ? words.length
-                  : f.id === 'todo'
-                    ? todoCount
-                    : f.id === 'done'
-                      ? doneCount
-                      : words.filter((w) => addedOn(w) === todayKey()).length;
+              /**
+               * 计数必须逐个对上 id。
+               *
+               * 这里以前是一条三元链,末尾 `: words.filter(today)` 是"兜底"分支 ——
+               * 我新加的 `hard` 落到兜底里,于是界面上的「难词 N」显示的是**今日新增**的数量
+               * (手机上看到「难词 0」但按 lapses 算其实有词)。改成显式映射,以后再加筛选不会错位。
+               */
+              const counts: Record<WordFilter, number> = {
+                all: words.length,
+                todo: todoCount,
+                done: doneCount,
+                today: words.filter((w) => addedOn(w) === todayKey()).length,
+                hard: words.filter((w) => (w.review?.lapses ?? 0) >= HARD_MIN_LAPSES).length,
+              };
+              const count = counts[f.id];
               return (
                 <Pressable
                   key={f.id}
@@ -213,6 +247,8 @@ export default function WordsScreen() {
                     setSelected(new Set());
                     setFilter(f.id);
                   }}
+                  // 与「多选」按钮保持一致:chip 只有 60px 高,MIUI 上不加 hitSlop 容易点不中
+                  hitSlop={8}
                   style={({ pressed }) => pressed && styles.pressed}>
                   <ThemedView
                     type={active ? 'backgroundSelected' : 'backgroundElement'}
@@ -269,7 +305,9 @@ export default function WordsScreen() {
                   ? '今天还没有新增生词。读一篇文章,点词加入就会计入今天。'
                   : filter === 'todo'
                     ? '没有待学的词 —— 都巩固了。'
-                    : '这个筛选下没有词。'}
+                    : filter === 'hard'
+                      ? `还没有忘记 ≥ ${HARD_MIN_LAPSES} 次的词。复习时选「不记得」就会记在这里。`
+                      : '这个筛选下没有词。'}
               </ThemedText>
             </View>
           }
@@ -297,6 +335,50 @@ export default function WordsScreen() {
           ]}
         />
       )}
+
+      {/*
+        撤销条:删除后 8 秒内可撤销(报告缺口:删除不可撤销)。
+        放在最上层,不挤占列表布局。
+      */}
+      {undoVisible && undoBatch.length > 0 ? (
+        <View
+          style={[
+            styles.undoWrap,
+            { paddingBottom: insets.bottom + BottomTabInset + Spacing.two },
+          ]}>
+          <ThemedView type="backgroundSelected" style={[styles.undoBar, { borderColor: theme.border }]}>
+            <ThemedText type="small" themeColor="textSecondary" numberOfLines={1} style={styles.undoText}>
+              已删除 {undoBatch.length} 个词
+            </ThemedText>
+            <Pressable
+              onPress={() => {
+                void (async () => {
+                  await restoreWords(undoBatch);
+                  setUndoVisible(false);
+                  setUndoBatch([]);
+                  await refresh();
+                })();
+              }}
+              hitSlop={8}
+              style={({ pressed }) => pressed && styles.pressed}>
+              <ThemedText type="smallBold" themeColor="accent">
+                撤销
+              </ThemedText>
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                setUndoVisible(false);
+                setUndoBatch([]);
+              }}
+              hitSlop={8}
+              style={({ pressed }) => pressed && styles.pressed}>
+              <ThemedText type="small" themeColor="textSecondary">
+                知道了
+              </ThemedText>
+            </Pressable>
+          </ThemedView>
+        </View>
+      ) : null}
 
       {/* 批量操作栏(仅多选模式出现) */}
       {selectMode ? (
@@ -587,6 +669,23 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   /** 批量操作栏:浮在列表之上、Tab 栏之上 */
+  undoWrap: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: Spacing.four,
+  },
+  undoBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.three,
+    paddingHorizontal: Spacing.three,
+    paddingVertical: Spacing.two,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  undoText: { flex: 1, minWidth: 0 },
   selectBarWrap: {
     position: 'absolute',
     left: 0,
