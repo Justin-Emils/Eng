@@ -10,7 +10,12 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Radii, BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
 import { getAllArticles } from '@/data/articles';
-import { listUndownloaded, downloadCloudArticle } from '@/domain/cloud-library';
+import {
+  downloadCloudArticle,
+  getLastCloudStatus,
+  listUndownloaded,
+  type CloudStatus,
+} from '@/domain/cloud-library';
 import type { CloudMeta } from '@/storage/cloud-manifest';
 
 import { remoteArticles } from '@/data/articles/remote-registry';
@@ -56,6 +61,8 @@ export default function LibraryScreen() {
   /** 云端文章库里"还没下载"的条目(清单缓存),单独一区展示 */
   const [cloudPending, setCloudPending] = useState<CloudMeta[]>([]);
   const [cloudBusyId, setCloudBusyId] = useState<string | null>(null);
+  /** 云端状态:ok / 未导入 / 连不上(以前失败时界面一片空白,分不清原因) */
+  const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null);
   useFocusEffect(
     useCallback(() => {
       setAllArticles(getAllArticles());
@@ -65,7 +72,10 @@ export default function LibraryScreen() {
         .catch(() => {});
       // 云端清单(未下载的条目);失败时保持空,不影响本地内容
       listUndownloaded(30)
-        .then(setCloudPending)
+        .then((items) => {
+          setCloudPending(items);
+          setCloudStatus(getLastCloudStatus());
+        })
         .catch(() => {});
     }, []),
   );
@@ -195,14 +205,21 @@ export default function LibraryScreen() {
                 * 点一下就下载并直接打开 —— 下载后它会进入本地文章仓库,
                 * 于是出现在下面的正常分组里,推荐也会开始用它。
                 */}
-              {cloudPending.length > 0 ? (
+              {cloudPending.length > 0 || (cloudStatus && cloudStatus.kind !== 'ok') ? (
                 <View style={styles.cloudBlock}>
                   <View style={styles.cloudHead}>
                     <ThemedText type="smallBold">云端文章库</ThemedText>
                     <ThemedText type="caption" themeColor="textSecondary">
-                      {cloudPending.length} 篇未下载 · 点开即取
+                      {cloudPending.length > 0
+                        ? `${cloudPending.length} 篇未下载 · 点开即取`
+                        : `云端共 ${cloudStatus && cloudStatus.kind === 'ok' ? cloudStatus.count : 0} 篇 · 已全部下载`}
                     </ThemedText>
                   </View>
+                  {cloudStatus && cloudStatus.kind !== 'ok' ? (
+                    <ThemedText type="caption" themeColor="textSecondary">
+                      {cloudStatus.message}
+                    </ThemedText>
+                  ) : null}
                   {cloudPending.slice(0, 6).map((m) => {
                     const busy = cloudBusyId === m.id;
                     return (

@@ -87,15 +87,53 @@ function toArticle(r: Row): Article {
 }
 
 /** 拉清单(失败返回 null,调用方据此保留旧缓存) */
+/**
+ * 云端可用性状态。
+ *
+ * 之前这里失败就 `return null`,界面于是"什么都不显示" —— 用户分不清
+ * 「云端没配」和「云端挂了/表还没建」。现在把原因带出去,文章库能如实说明。
+ */
+export type CloudStatus =
+  | { kind: 'ok'; count: number }
+  | { kind: 'not-ready'; message: string }
+  | { kind: 'offline'; message: string };
+
+let lastStatus: CloudStatus = { kind: 'not-ready', message: '尚未检查' };
+
+export function getLastCloudStatus(): CloudStatus {
+  return lastStatus;
+}
+
 export async function fetchCloudManifest(): Promise<CloudMeta[] | null> {
   try {
     const url = `${REST}?select=id,title,level,vocab,topics,word_count,updated_at&order=vocab.asc&limit=3000`;
     const res = await fetchWithTimeout(url, { headers: headers(), timeoutMs: 12_000 });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      // PostgREST 用 PGRST205 表示"表不存在":这通常是还没导入数据,不是网络问题
+      let body = '';
+      try {
+        body = await res.text();
+      } catch {
+        body = '';
+      }
+      const notReady = /PGRST205|Could not find the table/i.test(body);
+      lastStatus = notReady
+        ? { kind: 'not-ready', message: '云端文章库还没导入数据(需要执行 docs/cloud 里的 SQL)' }
+        : { kind: 'not-ready', message: `云端返回 HTTP ${res.status}` };
+      return null;
+    }
     const rows = (await res.json()) as Row[];
-    if (!Array.isArray(rows)) return null;
+    if (!Array.isArray(rows)) {
+      lastStatus = { kind: 'not-ready', message: '云端返回了非预期的数据' };
+      return null;
+    }
+    lastStatus = { kind: 'ok', count: rows.length };
     return rows.map(toMeta);
-  } catch {
+  } catch (e) {
+    lastStatus = {
+      kind: 'offline',
+      message: e instanceof Error ? e.message : '无法连接云端',
+    };
     return null;
   }
 }

@@ -87,8 +87,31 @@ function isBoilerplateParagraph(p: string): boolean {
 }
 
 /** 按空行把正文切成段落,清洗缩进/多余空白 */
+/**
+ * 去掉 Gutenberg 正文里的非正文块。
+ *
+ * 实测混进文章正文的有三类(都在《爱丽丝》原文里出现过):
+ *   · `[Illustration]` / `[Illustration: ...]` —— 插图占位;
+ *   · 目录:`CHAPTER I. Down the Rabbit-Hole CHAPTER II. The Pool of Tears …`
+ *     (整块都是大写章名,没有完整句子);
+ *   · 页眉页脚残留:`Transcriber's Note`、`Produced by …`。
+ *
+ * 判断依据用"结构"而不是关键词列表:去掉标记后如果一段里几乎没有句末标点,
+ * 且大写字母占比很高,那它就是标题/目录/清单,不该进阅读页。
+ */
+function isNonProse(p: string): boolean {
+  if (/^\[(illustration|image|figure)[^\]]*\]/i.test(p)) return true;
+  if (/^(transcriber'?s note|produced by|end of (the )?project)/i.test(p)) return true;
+  const letters = p.replace(/[^A-Za-z]/g, '');
+  if (letters.length === 0) return true;
+  const upperRatio = (p.match(/[A-Z]/g)?.length ?? 0) / letters.length;
+  const sentences = (p.match(/[.!?](\s|$)/g) ?? []).length;
+  // 大写占比高 + 几乎没有句末标点 → 标题/目录
+  return upperRatio > 0.5 && sentences <= 2;
+}
+
 export function splitParagraphs(text: string): string[] {
-  return text
+  const raw = text
     .split(/\n\s*\n/)
     .map((block) =>
       block
@@ -98,7 +121,42 @@ export function splitParagraphs(text: string): string[] {
         .join(' '),
     )
     .map((p) => p.replace(/\s+/g, ' ').trim())
-    .filter((p) => p.length > 40);
+    .filter(Boolean);
+
+  /**
+   * 合并"碎片段"。
+   *
+   * Gutenberg 的原文经常把一句话拆成独立行(对白尤其常见),例如:
+   *     Oh!
+   *     (空行)
+   *     to think that he should actually let her come as near to him as that!
+   *
+   * 以前这里直接 `filter(p => p.length > 40)` —— 短段被**丢弃**,
+   * 于是长句成为独立段落,阅读页出现 "Oh" 单独一段 + 满屏空行(实机截图确认)。
+   *
+   * 现在改成:短段(不足 40 字)向后并入下一段,而不是丢掉;
+   * 连续并入的结果仍然太短(整块是目录/诗歌)时,交给上层按词数过滤。
+   */
+  const merged: string[] = [];
+  let carry = '';
+  for (const p of raw) {
+    const piece = carry ? (carry + ' ' + p) : p;
+    if (piece.length < 120) {
+      // 还没到"像个完整段落"的长度,继续攒
+      carry = piece;
+      continue;
+    }
+    merged.push(piece);
+    carry = '';
+  }
+  if (carry.trim()) {
+    // 末尾残段:并进上一段,而不是另起一段
+    if (merged.length > 0) merged[merged.length - 1] += ' ' + carry.trim();
+    else merged.push(carry.trim());
+  }
+  return merged
+    .map((p) => p.replace(/\s+/g, ' ').trim())
+    .filter((p) => p.length > 40 && !isNonProse(p));
 }
 
 function countWords(text: string): number {
