@@ -520,3 +520,22 @@ to think that he should actually let her come as near to him as that
 
 **教训**:①`catch { return null }` 是最贵的写法,它把定位成本从 1 分钟抬到 1 小时;
 ②改了服务端数据(truncate/重导)必须同时让客户端缓存失效。
+
+
+---
+
+## 第十一轮(1.1.30 / 1.1.31):「30 篇未下载」是假的
+
+用户问:为什么只显示 30 篇未下载? —— 云端实际 1000 篇。
+
+根因(两处硬编码,都在显示层):
+- library.tsx: `listUndownloaded(30)` —— 只取前 30 条,界面把它当总数显示
+- library.tsx: `cloudPending.slice(0, 6)` —— 只渲染 6 条
+
+修复:
+1. listUndownloaded 返回完整统计 { total, cloudTotal, downloaded, items }
+2. 界面显示真实值:「未下载 N 篇 · 已下载 M / 共 1000」
+3. 一次显示 20 条 + 「加载更多(还有 N 篇)」
+4. 去掉无意义的初始占位「尚未检查」(lastStatus 初始改为 ok)
+
+证据:真机 1.1.31 → 未下载 844 篇 · 已下载 156 / 共 1000

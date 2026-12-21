@@ -98,7 +98,7 @@ export type CloudStatus =
   | { kind: 'not-ready'; message: string }
   | { kind: 'offline'; message: string };
 
-let lastStatus: CloudStatus = { kind: 'not-ready', message: '尚未检查' };
+let lastStatus: CloudStatus = { kind: 'ok', count: 0 };
 
 export function getLastCloudStatus(): CloudStatus {
   return lastStatus;
@@ -268,9 +268,31 @@ export async function prefetchForRecommendation(userVocab: number, count = PREFE
 }
 
 /** 云端里还没下载的条目(供文章库列表展示) */
-export async function listUndownloaded(limit = 40): Promise<CloudMeta[]> {
+/**
+ * 云端还有哪些没下载。
+ *
+ * 以前返回 `CloudMeta[]` 且带了 `limit`(界面传 30),于是永远显示「30 篇未下载」——
+ * 用户以为云端只有 30 篇(实际 1000 篇里已下载约 100,还剩约 900)。
+ * 现在返回**完整统计 + 一页条目**,界面显示真实总数并支持"加载更多"。
+ */
+export async function listUndownloaded(limit = 40): Promise<{
+  /** 未下载总数(真实值) */
+  total: number;
+  /** 云端总数 */
+  cloudTotal: number;
+  /** 已下载数 */
+  downloaded: number;
+  /** 本页条目 */
+  items: CloudMeta[];
+}> {
   const items = await syncCloudManifest();
   const local = await loadRemoteArticles();
   const have = new Set(local.articles.map((a) => a.id));
-  return items.filter((m) => !have.has(m.id)).slice(0, limit);
+  const missing = items.filter((m) => !have.has(m.id));
+  return {
+    total: missing.length,
+    cloudTotal: items.length,
+    downloaded: items.length - missing.length,
+    items: missing.slice(0, limit),
+  };
 }

@@ -63,6 +63,26 @@ export default function LibraryScreen() {
   const [cloudBusyId, setCloudBusyId] = useState<string | null>(null);
   /** 云端状态:ok / 未导入 / 连不上(以前失败时界面一片空白,分不清原因) */
   const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null);
+  /** 云端真实统计:未下载总数 / 云端总数 / 已下载数(以前界面把"只取了 30 条"显示成"30 篇未下载") */
+  const [cloudTotals, setCloudTotals] = useState({ total: 0, cloudTotal: 0, downloaded: 0 });
+  /** 一次显示多少条,点"加载更多"翻倍 */
+  const [cloudPageSize, setCloudPageSize] = useState(20);
+  /**
+   * 拉云端清单(未下载条目 + 真实统计)。
+   *
+   * 以前固定 `listUndownloaded(30)`,界面于是永远显示「30 篇未下载」——
+   * 把"只取了 30 条"误读成"云端只有 30 篇"。现在 totals 用真实值,列表支持翻页。
+   */
+  const refreshCloud = (pageSize: number) => {
+    void listUndownloaded(Math.max(300, pageSize))
+      .then((r) => {
+        setCloudPending(r.items);
+        setCloudTotals({ total: r.total, cloudTotal: r.cloudTotal, downloaded: r.downloaded });
+        setCloudStatus(getLastCloudStatus());
+      })
+      .catch(() => {});
+  };
+
   useFocusEffect(
     useCallback(() => {
       setAllArticles(getAllArticles());
@@ -71,12 +91,9 @@ export default function LibraryScreen() {
         .then((shape) => setRemoteDate(shape.updatedDate))
         .catch(() => {});
       // 云端清单(未下载的条目);失败时保持空,不影响本地内容
-      listUndownloaded(30)
-        .then((items) => {
-          setCloudPending(items);
-          setCloudStatus(getLastCloudStatus());
-        })
-        .catch(() => {});
+      void refreshCloud(cloudPageSize);
+      // 只在页面聚焦时拉一次;翻页由"加载更多"按钮自己触发,不必重建 effect
+      // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []),
   );
 
@@ -211,9 +228,9 @@ export default function LibraryScreen() {
                   <View style={styles.cloudHead}>
                     <ThemedText type="smallBold">云端文章库</ThemedText>
                     <ThemedText type="caption" themeColor="textSecondary">
-                      {cloudPending.length > 0
-                        ? `${cloudPending.length} 篇未下载 · 点开即取`
-                        : `云端共 ${cloudStatus && cloudStatus.kind === 'ok' ? cloudStatus.count : 0} 篇 · 已全部下载`}
+                      {cloudTotals.total > 0
+                        ? `未下载 ${cloudTotals.total} 篇 · 已下载 ${cloudTotals.downloaded} / 共 ${cloudTotals.cloudTotal}`
+                        : `云端共 ${cloudTotals.cloudTotal} 篇 · 已全部下载`}
                     </ThemedText>
                   </View>
                   {cloudStatus && cloudStatus.kind !== 'ok' ? (
@@ -221,7 +238,7 @@ export default function LibraryScreen() {
                       {cloudStatus.message}
                     </ThemedText>
                   ) : null}
-                  {cloudPending.slice(0, 6).map((m) => {
+                  {cloudPending.slice(0, cloudPageSize).map((m) => {
                     const busy = cloudBusyId === m.id;
                     return (
                       <Pressable
@@ -247,6 +264,16 @@ export default function LibraryScreen() {
                       </Pressable>
                     );
                   })}
+                  {cloudTotals.total > cloudPending.length ? (
+                    <Pressable
+                      onPress={() => setCloudPageSize((n2) => n2 + 20)}
+                      hitSlop={8}
+                      style={({ pressed }) => pressed && styles.pressed}>
+                      <ThemedText type="smallBold" themeColor="accent">
+                        加载更多(还有 {cloudTotals.total - cloudPending.length} 篇)›
+                      </ThemedText>
+                    </Pressable>
+                  ) : null}
                 </View>
               ) : null}
             </>
