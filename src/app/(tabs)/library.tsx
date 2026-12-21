@@ -11,7 +11,7 @@ import { ThemedView } from '@/components/themed-view';
 import { Radii, BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
 import { getAllArticles } from '@/data/articles';
 import {
-  downloadCloudArticle,
+  downloadCloudArticleDetailed,
   getLastCloudStatus,
   listUndownloaded,
   type CloudStatus,
@@ -130,10 +130,11 @@ export default function LibraryScreen() {
     if (cloudBusyId) return;
     setCloudBusyId(meta.id);
     void (async () => {
-      const article = await downloadCloudArticle(meta.id);
+      const { article, error } = await downloadCloudArticleDetailed(meta.id);
       setCloudBusyId(null);
       if (!article) {
-        Alert.alert('下载失败', '这篇没取下来,请检查网络后重试。');
+        // 把真实原因显示出来 —— 以前只说"请检查网络",超时/HTTP 错误/存储失败看起来一样
+        Alert.alert('下载失败', error ? `${error}\n\n可以再点一次重试。` : '这篇没取下来,请稍后重试。');
         return;
       }
       setCloudPending((prev) => prev.filter((x) => x.id !== meta.id));

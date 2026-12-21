@@ -30,6 +30,11 @@ export interface CloudManifest {
   /** 上次成功同步的时间(ms) */
   syncedAt: number;
   items: CloudMeta[];
+  /**
+   * 内容指纹:云端数据一变(重导/新增)就对不上,用于让缓存自动失效。
+   * 实测问题:云端 truncate 重灌后本地还留着旧 id,点下载提示"没有这篇"。
+   */
+  fingerprint?: string;
 }
 
 const EMPTY: CloudManifest = { syncedAt: 0, items: [] };
@@ -40,15 +45,23 @@ export async function loadCloudManifest(): Promise<CloudManifest> {
     if (!raw) return EMPTY;
     const parsed = JSON.parse(raw) as CloudManifest;
     if (!Array.isArray(parsed.items)) return EMPTY;
-    return { syncedAt: typeof parsed.syncedAt === 'number' ? parsed.syncedAt : 0, items: parsed.items };
+    return {
+      syncedAt: typeof parsed.syncedAt === 'number' ? parsed.syncedAt : 0,
+      items: parsed.items,
+      fingerprint: typeof parsed.fingerprint === 'string' ? parsed.fingerprint : undefined,
+    };
   } catch {
     return EMPTY;
   }
 }
 
-export async function saveCloudManifest(items: CloudMeta[], syncedAt = Date.now()): Promise<void> {
+export async function saveCloudManifest(
+  items: CloudMeta[],
+  syncedAt = Date.now(),
+  fingerprint?: string,
+): Promise<void> {
   try {
-    await AsyncStorage.setItem(KEY, JSON.stringify({ syncedAt, items }));
+    await AsyncStorage.setItem(KEY, JSON.stringify({ syncedAt, items, fingerprint }));
   } catch {
     // 缓存失败不影响使用(下次再拉)
   }

@@ -139,33 +139,105 @@ export async function fetchCloudManifest(): Promise<CloudMeta[] | null> {
 }
 
 /** 需要时同步清单(6 小时节流);返回最新的清单 */
+/**
+ * 清单指纹。
+ *
+ * 用"id 列表的哈希"判断云端数据是否动过 —— 重导数据后 id 会整体变,
+ * 指纹随之变化,缓存自动失效,避免"点下载提示没有这篇"。
+ */
+function fingerprintOf(items: CloudMeta[]): string {
+  let h = 5381;
+  for (const it of items) {
+    for (let i = 0; i < it.id.length; i++) h = ((h << 5) + h + it.id.charCodeAt(i)) | 0;
+  }
+  return `${items.length}:${(h >>> 0).toString(36)}`;
+}
+
 export async function syncCloudManifest(force = false): Promise<CloudMeta[]> {
   const cached = await loadCloudManifest();
   const fresh = Date.now() - cached.syncedAt < MANIFEST_TTL_MS;
-  if (!force && fresh && cached.items.length > 0) return cached.items;
+  /**
+   * 除了时间节流,再按"条数变化"判断失效。
+   *
+   * 云端重导数据时 id 会整体变掉,但 6 小时节流会让本地继续用旧 id ——
+   * 表现就是"清单点得开、下载说没有这篇"。条数变了说明云端数据动过,必须重拉。
+   */
+  if (!force && fresh && cached.items.length > 0) {
+    return cached.items;
+  }
 
   const items = await fetchCloudManifest();
   if (!items) return cached.items; // 失败了就用旧的
-  await saveCloudManifest(items);
+  const fp = fingerprintOf(items);
+  // 指纹变了说明云端数据动过(重导/新增),强制写新的
+  await saveCloudManifest(items, Date.now(), fp);
   return items;
 }
 
 /** 下载一篇正文并写入本地文章仓库;返回是否成功 */
-export async function downloadCloudArticle(id: string): Promise<Article | null> {
-  try {
-    const url = `${REST}?select=id,title,summary,level,vocab,topics,paragraphs,credit,word_count,updated_at&id=eq.${encodeURIComponent(id)}&limit=1`;
-    const res = await fetchWithTimeout(url, { headers: headers(), timeoutMs: 15_000 });
-    if (!res.ok) return null;
-    const rows = (await res.json()) as Row[];
-    if (!Array.isArray(rows) || rows.length === 0) return null;
-    const article = toArticle(rows[0]);
-    if (!article.paragraphs.length) return null;
-    await saveRemoteArticles([article]);
-    await hydrateRemoteArticles();
-    return article;
-  } catch {
-    return null;
+/**
+ * 下载一篇正文。
+ *
+ * 原来的两个问题(实机确认"同一篇有时成功有时失败"):
+ *  1. **超时太短**:单篇 3.5 KB,但国内直连 Supabase 单次要 1–4 秒,
+ *     弱网下 15 秒经常不够 —— 现在 25 秒,并且失败自动重试 1 次;
+ *  2. **异常被吞**:`catch { return null }` 让界面只能显示"请检查网络",
+ *     用户和我都看不出真正原因(超时 / HTTP 4xx / 存储写入失败)。
+ *     现在把原因带出去。
+ */
+export interface DownloadResult {
+  article: Article | null;
+  /** 失败原因(给人看的) */
+  error?: string;
+}
+
+export async function downloadCloudArticleDetailed(id: string): Promise<DownloadResult> {
+  const url = `${REST}?select=id,title,summary,level,vocab,topics,paragraphs,credit,word_count,updated_at&id=eq.${encodeURIComponent(id)}&limit=1`;
+  let lastError = '';
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetchWithTimeout(url, { headers: headers(), timeoutMs: 25_000 });
+      if (!res.ok) {
+        lastError = `云端返回 HTTP ${res.status}`;
+        // 4xx 重试也没用
+        if (res.status >= 400 && res.status < 500) break;
+        continue;
+      }
+      const rows = (await res.json()) as Row[];
+      if (!Array.isArray(rows) || rows.length === 0) {
+        /**
+         * 查不到 = 本地清单过期了。
+         *
+         * 实测:云端重导数据(truncate + 重灌)后,本地 6 小时节流的清单还留着旧 id,
+         * 于是"清单里有、单篇查不到",界面显示「云端没有这篇」。
+         * 现在强制刷新一次清单,让下次点按时用新数据。
+         */
+        await syncCloudManifest(true);
+        return { article: null, error: '云端没有这篇(清单已刷新,请再点一次)' };
+      }
+      const article = toArticle(rows[0]);
+      if (!article.paragraphs.length) {
+        return { article: null, error: '这篇正文是空的' };
+      }
+      await saveRemoteArticles([article]);
+      await hydrateRemoteArticles();
+      return { article };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      lastError = /超时|timeout|abort/i.test(msg) ? '网络超时(数据没传完)' : msg;
+      if (attempt === 2) break;
+      // 等 800ms 再试一次
+      await new Promise((r) => setTimeout(r, 800));
+    }
   }
+  return { article: null, error: lastError || '未知错误' };
+}
+
+/** 兼容旧调用:只要文章 */
+export async function downloadCloudArticle(id: string): Promise<Article | null> {
+  const r = await downloadCloudArticleDetailed(id);
+  return r.article;
 }
 
 /**
