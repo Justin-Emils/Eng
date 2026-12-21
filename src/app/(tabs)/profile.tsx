@@ -232,11 +232,22 @@ export default function ProfileScreen() {
             </View>
           </View>
 
-          <View style={styles.statRow}>
-            <StatTile label="连续打卡" value={`${stats?.streakDays ?? 0} 天`} />
-            <StatTile label="累计读完" value={`${stats?.totalArticlesCompleted ?? 0} 篇`} />
-            <StatTile label="生词本" value={`${stats?.wordCount ?? 0} 词`} />
-          </View>
+          {/*
+            三块统计整行可点 → 学习报告(报告 5.3「没有学习报告/趋势」)。
+            以前这三个数只能看不能进,现在点进去是趋势 + 热力图。
+          */}
+          <Pressable
+            onPress={() => router.push('/stats')}
+            style={({ pressed }) => pressed && styles.pressed}>
+            <View style={styles.statRow}>
+              <StatTile label="连续打卡" value={`${stats?.streakDays ?? 0} 天`} />
+              <StatTile label="累计读完" value={`${stats?.totalArticlesCompleted ?? 0} 篇`} />
+              <StatTile label="生词本" value={`${stats?.wordCount ?? 0} 词`} />
+            </View>
+            <ThemedText type="caption" themeColor="textSecondary" style={styles.toStats}>
+              查看学习报告与趋势 ›
+            </ThemedText>
+          </Pressable>
         </ThemedView>
 
         {/* 学习画像:一个功能区承载量化数据(评估入口也在这里,不再分散到别的区块) */}
@@ -346,6 +357,10 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '700',
     paddingVertical: 2,
+  },
+  pressed: { opacity: 0.6 },
+  toStats: {
+    marginTop: Spacing.two,
   },
   statRow: { flexDirection: 'row', gap: Spacing.two },
   statTile: { flex: 1, gap: 1 },

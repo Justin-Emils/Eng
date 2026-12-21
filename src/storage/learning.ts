@@ -99,6 +99,14 @@ export async function isKnown(headword: string): Promise<boolean> {
 }
 
 /** 全部"已认识/已会"词(小写 set) */
+/**
+ * 按日期取全部学习记录(学习报告用)。
+ * 存储本身就是 Record<dateKey, string[]>,这里只是把它暴露出来。
+ */
+export async function getAllLearningByDate(): Promise<Record<string, string[]>> {
+  return readLearning();
+}
+
 export async function getAllKnown(): Promise<Set<string>> {
   const known = await readKnown();
   return new Set(known);

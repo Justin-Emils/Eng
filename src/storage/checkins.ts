@@ -22,7 +22,17 @@ const CHECKINS_KEY = 'readingapp.checkins.v1';
 async function getAllCheckins(): Promise<Record<string, string[]>> {
   try {
     const raw = await AsyncStorage.getItem(CHECKINS_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
+    const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    /**
+     * 容错:单个键的值不是数组时不让整份记录作废。
+     * 报告页曾出现"我的页显示 9 篇、报告页全是 0",排查时最容易的坏法就是
+     * 这里一个脏值把整份 checkins 解析失败 —— 那样连日期都丢了。
+     */
+    const out: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (Array.isArray(v)) out[k] = v.filter((x): x is string => typeof x === 'string');
+    }
+    return out;
   } catch {
     return {};
   }
@@ -48,6 +58,14 @@ export async function addCheckin(articleId: string, dateKey = todayKey()): Promi
 export async function getTodayCheckinCount(): Promise<number> {
   const map = await getAllCheckins();
   return (map[todayKey()] ?? []).length;
+}
+
+/** 每天读完的篇数(学习报告用) */
+export async function getCheckinCountByDate(): Promise<Record<string, number>> {
+  const map = await getAllCheckins();
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(map)) out[k] = Array.isArray(v) ? v.length : 0;
+  return out;
 }
 
 /** 某天(YYYY-MM-DD)打卡过的文章 id 列表 */
